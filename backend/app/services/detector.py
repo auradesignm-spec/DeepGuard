@@ -260,6 +260,13 @@ def last_provenance_hit() -> str:
 # ============================================================================
 
 def _load_detector(model_id: str):
+    if pipeline is None:
+        logger.warning(
+            "transformers is not installed; detector %s unavailable "
+            "(install backend/requirements-ml.txt to enable it)",
+            model_id,
+        )
+        return None
     try:
         logger.info("Loading AI deepfake detector: %s ...", model_id)
         detector = pipeline("image-classification", model=model_id)
@@ -291,7 +298,13 @@ def load_quaternary_detector():
     return _load_detector(settings.DETECTOR_MODEL_ID_QUATERNARY)
 
 
-from transformers import pipeline  # noqa: E402  (import kept next to loader use)
+try:
+    from transformers import pipeline  # noqa: E402  (import kept next to loader use)
+except Exception:  # pragma: no cover - slim/serverless installs ship without torch
+    # Deployments that omit the heavy ML stack (see requirements-ml.txt) still
+    # import this module: the ensemble simply reports every detector as
+    # not loaded and the arbiter returns its neutral verdict.
+    pipeline = None
 
 GLOBAL_DETECTOR = load_advanced_detector()
 GLOBAL_SECONDARY_DETECTOR = load_secondary_detector()

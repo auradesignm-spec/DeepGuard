@@ -1,4 +1,5 @@
 import os
+import tempfile
 from typing import List, Union
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -102,7 +103,25 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-# Ensure directories exist
-os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-os.makedirs(settings.REPORTS_DIR, exist_ok=True)
-os.makedirs(settings.SIEVE_STATE_DIR, exist_ok=True)
+def _writable_dir(path: str) -> str:
+    """Return the configured directory when writable, else a temp fallback.
+
+    Serverless runtimes (Vercel) mount the application read-only, so creating
+    the upload/report/state directories next to the code would fail at import
+    time and take the whole API down.
+    """
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".write_probe")
+        with open(probe, "w", encoding="utf-8") as probe_fh:
+            probe_fh.write("")
+        os.unlink(probe)
+        return path
+    except OSError:
+        return tempfile.mkdtemp(prefix="deepguard-")
+
+
+# Ensure directories exist (falling back to a temp dir on read-only filesystems)
+settings.UPLOAD_DIR = _writable_dir(settings.UPLOAD_DIR)
+settings.REPORTS_DIR = _writable_dir(settings.REPORTS_DIR)
+settings.SIEVE_STATE_DIR = _writable_dir(settings.SIEVE_STATE_DIR)
