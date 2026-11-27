@@ -772,7 +772,10 @@ def _label_probs(detector, img: Image.Image) -> Tuple[float, float]:
     fake = 0.0
     real = 0.0
     try:
-        predictions = detector(img)
+        # The image processors behind these ViTs expect 3 channels; a face
+        # crop keeps the source mode, so a greyscale/RGBA or palette upload
+        # used to raise here and silently become a neutral 0.5 default vote.
+        predictions = detector(img.convert("RGB"))
         logger.info("Raw predictions [%s]: %s", detector.model.name_or_path, predictions)
         for pred in predictions:
             label = str(pred["label"]).strip().lower()
@@ -786,6 +789,13 @@ def _label_probs(detector, img: Image.Image) -> Tuple[float, float]:
         total = fake + real
         if total > 0:
             return fake / total, real / total
+        # Zero matching labels is a real failure path, not agreement: say so
+        # instead of returning 0.5 as if the model had voted.
+        logger.warning(
+            "No fake/real label matched in predictions from %s: %s",
+            detector.model.name_or_path,
+            [str(p.get("label")) for p in predictions],
+        )
     except Exception as pred_err:
         logger.error("Inference error [%s]: %s", detector.model.name_or_path, pred_err)
     _LAST_VOTE_WAS_DEFAULT = True
