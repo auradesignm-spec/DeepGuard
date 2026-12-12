@@ -83,6 +83,13 @@ def _no_real_models(monkeypatch):
     def _none_loader(*args, **kwargs):
         return None
 
+    # The fifth voter (is-it-ai ONNX) is loaded through app.services.modern_detector,
+    # so its source must be blocked too, or the ONNX session is created for real.
+    monkeypatch.setattr(det.modern_mod, "load_modern_detector", _none_loader, raising=False)
+    # The learned decision layer is disabled too: unit tests must see the
+    # deterministic arbiter alone, whatever decider.json exists on disk.
+    monkeypatch.setattr(det.decider_mod, "load_decider", lambda *a, **k: None, raising=False)
+
     for name in (
         "load_advanced_detector",
         "load_secondary_detector",
@@ -96,6 +103,7 @@ def _no_real_models(monkeypatch):
         "GLOBAL_SECONDARY_DETECTOR",
         "GLOBAL_QUATERNARY_DETECTOR",
         "GLOBAL_COMMFOR_DETECTOR",
+        "GLOBAL_MODERN_DETECTOR",
     ):
         monkeypatch.setattr(det, name, None, raising=False)
 

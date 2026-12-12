@@ -37,6 +37,7 @@ from app.services.detector import (  # noqa: E402  (same source of truth)
     AI_GENERATOR_SIGNATURES,
     _ela_map,
 )
+from app.services import text_forensics  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -668,6 +669,7 @@ def check_watermark(img: Image.Image) -> Dict[str, Any]:
 
 CHECK_ORDER = [
     "exif", "jpeg_quality", "ela", "hash_db", "qr",
+    "text_layout",
     "vanishing", "shadows", "fft", "watermark",
 ]
 
@@ -689,6 +691,7 @@ def run_forensics(img: Image.Image, raw: Optional[bytes] = None) -> Dict[str, An
         ("ela", "Error Level Analysis", "تحليل مستوى الخطأ", lambda: check_ela(img)),
         ("hash_db", "Known-forgery hash lookup", "البحث في قاعدة التزييفات المعروفة", lambda: check_hashes(img)),
         ("qr", "QR / barcode", "QR / الباركود", lambda: check_qr(img)),
+        ("text_layout", "Text & typography", "النص والخطوط", lambda: text_forensics.check_card(img)),
         ("vanishing", "Perspective / vanishing points", "المنظور ونقاط التلاشي", lambda: check_vanishing(img)),
         ("shadows", "Light direction", "اتجاه الإضاءة", lambda: check_shadows(img)),
         ("fft", "Frequency spectrum", "الطيف الترددي", lambda: check_fft(img)),

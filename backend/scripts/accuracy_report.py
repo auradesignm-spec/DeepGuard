@@ -58,7 +58,7 @@ def _auc(pos: list[float], neg: list[float]) -> float:
     return wins / (len(pos) * len(neg))
 
 
-def run(real_dir: str, fake_dir: str, strip: bool) -> int:
+def run(real_dir: str, fake_dir: str, strip: bool, json_out: str | None = None) -> int:
     tmp_dir = tempfile.mkdtemp(prefix="dg-eval-") if strip else None
     rows = []
 
@@ -119,6 +119,13 @@ def run(real_dir: str, fake_dir: str, strip: bool) -> int:
     print(f"AUC                : {_auc(fake_probs, real_probs):.3f}")
     if tmp_dir:
         print(f"stripped copies    : {tmp_dir}")
+    if json_out:
+        # Raw votes per image: the training input for scripts/train_decider.py
+        with open(json_out, "w", encoding="utf-8") as fh:
+            import json as _json
+
+            _json.dump(rows, fh, indent=1)
+        print(f"rows written       : {json_out}")
     return 0
 
 
@@ -127,8 +134,9 @@ def main() -> int:
     ap.add_argument("--real", required=True, help="folder of authentic images")
     ap.add_argument("--fake", required=True, help="folder of AI-generated / edited images")
     ap.add_argument("--strip-metadata", action="store_true", help="remove EXIF/XMP/C2PA first")
+    ap.add_argument("--json-out", default=None, help="write per-image rows (votes, tier) as JSON")
     args = ap.parse_args()
-    return run(args.real, args.fake, args.strip_metadata)
+    return run(args.real, args.fake, args.strip_metadata, args.json_out)
 
 
 if __name__ == "__main__":

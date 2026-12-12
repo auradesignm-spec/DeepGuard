@@ -44,6 +44,10 @@ export default function VerdictCard({ record }: { record: AnalysisRecord }) {
   const exifCheck = record.forensics.checks.find((c) => c.id === "exif");
   const c2paCheck = record.forensics.checks.find((c) => c.id === "c2pa");
   const hashCheck = record.forensics.checks.find((c) => c.id === "hash_db");
+  const textCheck = record.forensics.checks.find((c) => c.id === "text_layout");
+  const textData = textCheck?.data ?? {};
+  const textFindings: Array<{ id: string; severity: string; en: string; ar: string }> =
+    textData.findings ?? [];
   const tech = record.technical_info.data;
 
   const tone =
@@ -335,6 +339,48 @@ export default function VerdictCard({ record }: { record: AnalysisRecord }) {
             ))}
           </ul>
         </div>
+
+        {/* Text & typography findings (read from the pixels) */}
+        {textCheck?.status === "ok" && (
+          <div className="space-y-2">
+            <h4 className="font-mono text-[11px] tracking-[0.16em] uppercase text-[#59e8ff]">
+              {t("vd_text")}
+            </h4>
+            {textData.text && (
+              <p
+                className="text-xs text-[#d7efe2]/80 font-mono bg-[#040806] border border-[#12281f] p-3 max-h-28 overflow-auto whitespace-pre-wrap"
+                dir="auto"
+              >
+                {textData.text}
+              </p>
+            )}
+            {textFindings.length === 0 ? (
+              <p className="text-sm text-[#7da291]">{t("vd_text_clean")}</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {textFindings.map((f) => (
+                  <li key={f.id} className="text-sm leading-relaxed flex gap-2">
+                    <span
+                      className={
+                        f.severity === "high"
+                          ? "text-[#ff4d6a] mt-1"
+                          : f.severity === "medium"
+                            ? "text-[#ffc857] mt-1"
+                            : "text-[#59e8ff] mt-1"
+                      }
+                      aria-hidden
+                    >
+                      •
+                    </span>
+                    <span className="text-[#d7efe2]/90">
+                      {lang === "ar" ? f.ar : f.en}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         {/* Privacy line */}
         <p className="text-[11px] text-[#456355] border-t border-[#12281f] pt-3" dir="auto">

@@ -1,0 +1,21 @@
+{
+ "weights": {
+  "isitai": 1.0497,
+  "commfor": 0.0,
+  "face_v2": 0.396,
+  "sdxl": 0.2601,
+  "dima806": 0.8847
+ },
+ "bias": 1.6231,
+ "features": [
+  "isitai",
+  "commfor",
+  "face_v2",
+  "sdxl",
+  "dima806"
+ ],
+ "trained_on": 76,
+ "train_accuracy": 0.9474,
+ "loo_accuracy": 0.9211,
+ "note": "logistic regression over detector votes in logit space; LOO accuracy is the reported quality"
+}

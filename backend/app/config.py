@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     # Fourth voter (arbiter tiebreaker): compact independent deepfake ViT
     DETECTOR_QUATERNARY_ENABLED: bool = True
     DETECTOR_MODEL_ID_QUATERNARY: str = "dima806/deepfake_vs_real_image_detection"
+    # Fifth voter: is-it-ai (DINOv3 ViT-S/16, ONNX, CPU) — modern-generator
+    # specialist. Weights live in backend/models/is_it_ai (download with
+    # scripts/fetch_models.py). Missing files disable the voter, never crash.
+    DETECTOR_MODERN_ENABLED: bool = True
 
     # News misinformation pipeline (screenshot forensics + fact-check)
     NEWS_FACT_CHECK_ENABLED: bool = True

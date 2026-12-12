@@ -27,6 +27,7 @@ from app.services.detector import (
     last_commfor_logit,
     last_face_count,
     last_crop_count,
+    last_text_analysis,
 )
 from app.services.forensics import build_technical_info, run_forensics
 from app.services.news_detector import analyze_news_screenshot
@@ -220,6 +221,7 @@ def detect_image(file: UploadFile = File(...)):
             "quality": quality,
             "arbiter_audit": audit,
             "multi_aspect_scores": multi_aspect_scores,
+            "text_analysis": last_text_analysis(),
             "forensic_analysis": report_text,
             "report_id": f"deepfake_report_{file.filename}.pdf"
         }

@@ -3,11 +3,14 @@ import os
 import io
 import math
 import struct
+import tempfile
 import numpy as np
 from PIL import Image
 from typing import Dict, List, Optional, Tuple, Union
 
 from app.config import settings
+from app.services import decider as decider_mod
+from app.services import modern_detector as modern_mod
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,8 @@ QUALITY_SHARP_DEGRADED = 18.0
 FAKE_LABELS = ["ai", "deepfake", "artificial", "fake", "generated", "synthesized", "spoof", "manipulated"]
 REAL_LABELS = ["realism", "real", "human", "natural", "original", "bonafide", "authentic"]
 
-FAKE_PROB_FLOOR = 0.02  # numerical floor so geometric mean never collapses to 0
+FAKE_PROB_FLOOR = 0.02  # numerical floor kept for legacy callers
+VOTE_PROB_CLIP = 0.005  # logit-space clamp: keeps a 0.000/1.000 vote finite
 
 # Provenance signature bytes that identify AI-generated media at the file
 # level. Hard standard signatures (C2PA/JUMBF/SynthID) are decisive evidence:
@@ -57,6 +61,27 @@ AI_GENERATOR_SIGNATURES = [
     b"openai", b"OpenAI", b"DALL", b"chatgpt", b"ChatGPT", b"StableDiffusion",
     b"stability.ai", b"midjourney", b"Midjourney", b"Adobe Firefly", b"firefly",
     b"Gemini", b"Imagen", b"FLUX", b"black-forest-labs",
+    # Newer generators. Each name only counts when it sits inside a real
+    # metadata segment (see provenance_scan_bytes), so pixel data cannot hit.
+    b"nano banana", b"Nano Banana", b"grok", b"Grok", b"qwen", b"Qwen",
+    b"ideogram", b"Ideogram", b"leonardo.ai", b"recraft", b"Recraft",
+    b"playground ai", b"krea", b"Krea", b"seedream", b"Seedream",
+    b"runway", b"Runway", b"sora", b"Sora", b"veo", b"Veo", b"pika",
+    b"stablediffusionwebui", b"ComfyUI", b"comfyui", b"invokeai", b"Fooocus",
+    b"Microsoft Designer", b"Copilot", b"Meta AI", b"higgsfield", b"Luma AI",
+]
+
+# Structured markers that only generator tools write. Each entry is a group of
+# byte strings that MUST all appear in the SAME metadata segment before it
+# counts, which keeps ordinary camera/editor EXIF ("Software: Photoshop") from
+# being read as generated media.
+AI_STRUCTURED_MARKERS = [
+    ((b"Steps:", b"Sampler:"), "Automatic1111/XMP prompt block"),
+    ((b"Steps:", b"CFG scale"), "Automatic1111/XMP prompt block"),
+    ((b"parameters", b"Negative prompt"), "Stable Diffusion parameter block"),
+    ((b"""class_type""", b"KSampler"), "ComfyUI workflow"),
+    ((b"workflow", b"CheckpointLoaderSimple"), "ComfyUI workflow"),
+    ((b"trainedWords", b"civitai"), "Civitai generation metadata"),
 ]
 C2PA_FAKE_FLOOR = 0.92  # provenance hit pushes fake probability at least here
 
@@ -88,6 +113,9 @@ _LAST_DEFAULT_VOTES: set = set()
 _LAST_COMMFOR_LOGIT: Optional[float] = None
 _LAST_FACE_COUNT: Optional[int] = None
 _LAST_CROP_COUNT: Optional[int] = None
+# Text & typography findings from the last analysis (read the writing inside
+# the picture). Same object the API layer returns; never edited in place.
+_LAST_TEXT_ANALYSIS: Dict = {}
 # Single-slot flag the inference helpers set right after producing a vote.
 _LAST_VOTE_WAS_DEFAULT: bool = False
 
@@ -115,6 +143,11 @@ def last_quality() -> Dict:
 def last_default_votes() -> set:
     """Ids whose last vote was a failure default (0.5 neutral) — display only."""
     return set(_LAST_DEFAULT_VOTES)
+
+
+def last_text_analysis() -> Dict:
+    """OCR + typography findings from the last analysis ({} when none)."""
+    return _LAST_TEXT_ANALYSIS
 
 
 def last_commfor_logit() -> Optional[float]:
@@ -247,6 +280,10 @@ def provenance_scan_bytes(raw: bytes) -> Tuple[bool, str]:
         for seg in segments:
             if sig in seg:
                 return True, sig.decode("latin1")
+    for group, label in AI_STRUCTURED_MARKERS:
+        for seg in segments:
+            if all(marker in seg for marker in group):
+                return True, label
     return False, ""
 
 
@@ -437,6 +474,16 @@ def load_commfor_detector():
 
 
 GLOBAL_COMMFOR_DETECTOR = load_commfor_detector()
+
+# ---- Fifth voter: is-it-ai (DINOv3 ViT-S/16, ONNX, CPU ~1 s) --------------
+# Modern-generator specialist (GPT Image, Nano Banana, FLUX, Midjourney,
+# Qwen Image). Measured AUC 0.975 on our 18-sample set versus 0.73-0.86 for
+# the older voters. Local weights only; None disables the voter.
+GLOBAL_MODERN_DETECTOR = (
+    modern_mod.load_modern_detector()
+    if getattr(settings, "DETECTOR_MODERN_ENABLED", False)
+    else None
+)
 
 
 def _commfor_prob(model, img: Image.Image) -> float:
@@ -815,6 +862,7 @@ def _arbiter_fuse(votes: Dict[str, float], quality_tier: str, face_present: bool
     shaky evidence instead of letting a shaky vote condemn.
     """
     base = {
+        "isitai": 1.30,          # modern-generator specialist: best measured AUC
         "commfor": 1.25,
         "face_v2": 1.0 if face_present else 0.55,
         "sdxl": 1.0,
@@ -825,17 +873,23 @@ def _arbiter_fuse(votes: Dict[str, float], quality_tier: str, face_present: bool
     if quality_tier == "degraded":
         base["face_v2"] = base.get("face_v2", 1.0) * 0.8
 
+    # Weighted average in LOGIT space, not a geometric mean of probabilities.
+    # Under a geometric mean one near-zero voter erases everyone else: with
+    # dima806 at 0.001, a 1.000 vote from the modern specialist still fused to
+    # 0.42 (measured on ai_1.jpg). Logit averaging keeps the same weights and
+    # the same "all stages must agree" spirit without that domination.
     audit: List[str] = []
     total_w = 0.0
-    log_sum = 0.0
+    logit_sum = 0.0
     for name, v in votes.items():
         w = base.get(name, 1.0)
+        p = min(max(float(v), VOTE_PROB_CLIP), 1.0 - VOTE_PROB_CLIP)
         total_w += w
-        log_sum += w * np.log(max(v, FAKE_PROB_FLOOR))
+        logit_sum += w * math.log(p / (1.0 - p))
         audit.append(f"{name}: {v:.3f} (w={w:.2f})")
     if total_w <= 0:
         return 0.5, ["arbiter: no weighted votes available"]
-    fused = float(np.exp(log_sum / total_w))
+    fused = 1.0 / (1.0 + math.exp(-logit_sum / total_w))
     fused = min(max(fused, 0.0), 1.0)
 
     vals = list(votes.values())
@@ -865,10 +919,12 @@ def analyze_image_forgery(
     # Reset the display-only side channels for this specimen (never fusion
     # inputs).
     global _LAST_DEFAULT_VOTES, _LAST_COMMFOR_LOGIT, _LAST_FACE_COUNT, _LAST_CROP_COUNT
+    global _LAST_TEXT_ANALYSIS
     _LAST_DEFAULT_VOTES = set()
     _LAST_COMMFOR_LOGIT = None
     _LAST_FACE_COUNT = None
     _LAST_CROP_COUNT = None
+    _LAST_TEXT_ANALYSIS = {}
 
     file_size = None
     try:
@@ -935,6 +991,34 @@ def analyze_image_forgery(
         if _LAST_VOTE_WAS_DEFAULT:
             _LAST_DEFAULT_VOTES.add("dima806")
 
+    if GLOBAL_MODERN_DETECTOR is not None:
+        # The ONNX detector reads a file path (EXIF rotation, crop views), so a
+        # PIL input is written to a temporary PNG first and removed after.
+        tmp_path = None
+        try:
+            if isinstance(image_input, str) and os.path.exists(image_input):
+                src = image_input
+            else:
+                tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+                tmp.close()
+                img.save(tmp.name, format="PNG")
+                src = tmp.name
+                tmp_path = tmp.name
+            got = modern_mod.modern_prob(GLOBAL_MODERN_DETECTOR, src)
+        except Exception as modern_err:
+            logger.error("Modern detector prep failed: %s", modern_err)
+            got = None
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        if got is not None:
+            votes["isitai"] = got[0]
+            if _LAST_VOTE_WAS_DEFAULT:
+                _LAST_DEFAULT_VOTES.add("isitai")
+
     if not votes:
         fake_prob, real_prob = 0.5, 0.5
         arbiter_audit = ["arbiter: no detectors loaded — neutral verdict"]
@@ -945,6 +1029,52 @@ def analyze_image_forgery(
     else:
         fake_prob, arbiter_audit = _arbiter_fuse(votes, quality["tier"], face_found)
         real_prob = 1.0 - fake_prob
+
+    # ---- Learned final decision layer (optional) -------------------------
+    # One logistic model over all votes, trained on labelled samples by
+    # scripts/train_decider.py. When it is absent or has too few voters the
+    # arbiter result above stands unchanged.
+    learned = None
+    if len(votes) >= 3:
+        try:
+            learned = decider_mod.decide(votes)
+        except Exception as dec_err:  # never let the extra layer break analysis
+            logger.error("Decision layer failed: %s", dec_err)
+    if learned is not None:
+        learned_prob, learned_meta = learned
+        arbiter_audit.append(
+            "decision layer: learned model "
+            f"(trained on {learned_meta.get('trained_on')}, "
+            f"LOO {learned_meta.get('loo_accuracy')}) => {learned_prob:.3f}"
+        )
+        fake_prob = learned_prob
+        real_prob = 1.0 - fake_prob
+
+    # ---- Text & typography evidence (measured on the pixels) -------------
+    # Reads the writing inside the image (Arabic or English) and checks that it
+    # holds together. Only severe glyph damage may lift the verdict; the rest
+    # of the findings are explanation for the report.
+    text_analysis: Dict = {}
+    try:
+        from app.services import text_forensics
+
+        text_analysis = text_forensics.analyze(img)
+        if text_forensics.raises_verdict(text_analysis) and fake_prob < text_forensics.TEXT_FAKE_FLOOR:
+            fake_prob = text_forensics.TEXT_FAKE_FLOOR
+            real_prob = 1.0 - fake_prob
+            arbiter_audit.append(
+                "text evidence: unreadable/garbled writing "
+                f"(suspicion {text_analysis.get('suspicion')}) => floor "
+                f"{text_forensics.TEXT_FAKE_FLOOR}"
+            )
+        elif text_analysis.get("text_found"):
+            arbiter_audit.append(
+                f"text check: {len(text_analysis.get('lines', []))} lines, "
+                f"suspicion {text_analysis.get('suspicion')}"
+            )
+    except Exception as text_err:  # never let the text pass break analysis
+        logger.error("Text forensics failed: %s", text_err)
+    _LAST_TEXT_ANALYSIS = text_analysis
 
     # Provenance hit anchors fake probability at/above the C2PA floor.
     if provenance_hit:

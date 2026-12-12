@@ -12,6 +12,12 @@
 *.pth
 *.onnx
 *.safetensors
+# Vendored is-it-ai detector: keep the small code files, ignore weights/cache
+backend/models/is_it_ai/model.onnx
+backend/models/is_it_ai/model.safetensors
+backend/models/is_it_ai/.cache/
+# One-off candidate benchmark dumps
+cand_out/
 
 # Runtime logs & one-off fix scripts
 *.log

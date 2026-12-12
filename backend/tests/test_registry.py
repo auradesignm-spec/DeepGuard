@@ -24,9 +24,10 @@ from app.detectors.registry import (
 )
 
 
-def test_exactly_four_generation_detectors_registered():
+def test_five_generation_detectors_registered():
+    """The four original voters plus the is-it-ai modern-generator specialist."""
     gens = generation_detectors()
-    assert [d.id for d in gens] == ["face_v2", "sdxl", "commfor", "dima806"]
+    assert [d.id for d in gens] == ["face_v2", "sdxl", "commfor", "isitai", "dima806"]
     assert all(d.kind == "generation" for d in gens)
 
 
@@ -59,11 +60,14 @@ def test_availability_is_boolean_and_false_under_test_isolation():
 
 
 def _fuse_expected(votes, weights):
+    """Weighted average in logit space (mirror of _arbiter_fuse)."""
     total_w = sum(weights[k] for k in votes)
-    return math.exp(
-        sum(weights[k] * math.log(max(v, det.FAKE_PROB_FLOOR)) for k, v in votes.items())
-        / total_w
+    clip = det.VOTE_PROB_CLIP
+    total = sum(
+        weights[k] * math.log(min(max(v, clip), 1 - clip) / (1 - min(max(v, clip), 1 - clip)))
+        for k, v in votes.items()
     )
+    return 1.0 / (1.0 + math.exp(-total / total_w))
 
 
 def test_weights_pinned_to_arbiter():
